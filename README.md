@@ -30,20 +30,46 @@ serves whatever made it onto the tray and flashes **! Refill hopper**.
 
 ## Wiring
 
+Put Uno **5V** on the breadboard's red (+) rail and Uno **GND** on the blue (−) rail.
+
+**16x2 LCD (16-pin, parallel, 4-bit mode)** — pin 1 is the end marked VSS.
+
+| LCD pin | Name | Connect to |
+|---|---|---|
+| 1 | VSS | GND |
+| 2 | VDD | 5V |
+| 3 | V0 (contrast) | middle leg of a 10 kΩ potentiometer (outer legs to 5V and GND), or a 1–2.2 kΩ resistor to GND |
+| 4 | RS | D12 |
+| 5 | RW | GND |
+| 6 | E | D11 |
+| 7–10 | D0–D3 | not connected |
+| 11 | D4 | D7 |
+| 12 | D5 | D8 |
+| 13 | D6 | A0 |
+| 14 | D7 | A1 |
+| 15 | A (backlight +) | 220 Ω resistor → 5V |
+| 16 | K (backlight −) | GND |
+
+**Everything else**
+
 | Part | Part pin | Uno pin |
 |---|---|---|
-| I2C LCD 16x2 | SDA / SCL | A4 / A5 |
-| | VCC / GND | 5V / GND |
-| HX711 | DT / SCK | D5 / D6 |
+| HX711 | DAT / CLK | D5 / D6 |
 | | VCC / GND | 5V / GND |
 | Load cell → HX711 | red / black / white / green | E+ / E- / A- / A+ (colors vary by maker) |
-| SELECT button | one leg | D2 (other leg → GND) |
-| UP button | one leg | D3 (other leg → GND) |
-| DOWN button | one leg | D4 (other leg → GND) |
-| Servo 1 (rotary disk) | signal | D9 |
-| Servo 2 (tray lift) | signal | D10 |
+| SELECT button module | OUT | D2 |
+| UP button module | OUT | D3 |
+| DOWN button module | OUT | D4 |
+| each button module | VCC / GND | 5V / GND |
+| Servo 1 (rotary disk) | signal (orange) | D9 |
+| Servo 2 (tray lift) | signal (orange) | D10 |
+| each servo | red / brown | 5V / GND (see servo power below) |
 
-The buttons need no resistors because the sketch turns on the Uno's internal pull-ups.
+The button modules have their own resistor. Some pull OUT LOW when pressed and some
+pull it HIGH; the sketch reads each button at power-up and treats that level as "not
+pressed", so either kind works. **Don't hold a button while the Arduino starts.**
+
+Free pins left for later: D13, A2–A5.
 
 **Servo power:** don't run two servos off the Uno's 5V pin. Under load they brown it
 out, and the board resets or the scale reads garbage. Use a separate 5–6 V supply
@@ -52,7 +78,7 @@ out, and the board resets or the scale reads garbage. Use a separate 5–6 V sup
 ## Software setup
 
 - arduino-cli: `C:\Program Files\Arduino CLI\arduino-cli.exe`
-- Board core: `arduino:avr` (Uno). Libraries: LiquidCrystal I2C, HX711 (Rob Tillaart), Servo.
+- Board core: `arduino:avr` (Uno). Libraries: LiquidCrystal (built in), HX711 (Rob Tillaart), Servo.
 
 Compile and upload (change `COM3` to your port; `arduino-cli board list` shows it):
 
@@ -71,8 +97,12 @@ arduino-cli upload  --fqbn arduino:avr:uno -p COM3 pet_feeder
      Cheap SG90s often only reach ~170°.
    - `TRAY_DOWN`: the tray-lift servo angle with the tray **down** (weighing position).
    - `TRAY_UP`: the angle with the tray **lifted** far enough for the food to slide out.
-3. **LCD blank but lit?** Change `LCD_ADDRESS` from `0x27` to `0x3F`, or turn the
-   contrast screw on the back of the I2C board.
+3. **LCD shows nothing, or a row of solid blocks?** That's the contrast (pin V0): turn
+   the potentiometer, or try a different resistor value. Solid blocks with no text
+   usually means RS, E or D4–D7 is mis-wired.
+4. **Demo mode:** `DEMO_MODE = true` at the top of `pet_feeder.ino` makes the servos run
+   by themselves every 10 s (3 disk swings, then a tray lift) with no buttons or scale.
+   Set it to `false` for the real feeder.
 
 ## Controls
 

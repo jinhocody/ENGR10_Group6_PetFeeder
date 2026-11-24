@@ -14,11 +14,14 @@
   In settings, UP/DOWN change the value (hold to repeat) and SELECT moves on.
   While feeding, hold SELECT to cancel.
 
-  Libraries: "LiquidCrystal I2C" (Frank de Brabander), "HX711" (Rob Tillaart), "Servo".
+  Hardware in this version
+    - 16x2 LCD with 16 pins (parallel, no I2C board), 4-bit wiring
+    - 3-pin button modules (GND / OUT / VCC)
+
+  Libraries: "LiquidCrystal" (built in), "HX711" (Rob Tillaart), "Servo".
 */
 
-#include <Wire.h>
-#include <LiquidCrystal_I2C.h>
+#include <LiquidCrystal.h>
 #include <Servo.h>
 #include <HX711.h>
 #include <EEPROM.h>
@@ -31,6 +34,7 @@ enum BtnEvent { EV_NONE, EV_PRESS, EV_REPEAT };
 
 struct Button {
   uint8_t pin;
+  uint8_t idleLevel;   // pin reading when NOT pressed, measured at power-up
   bool lastRaw;
   bool pressed;
   unsigned long changedAt;
@@ -52,6 +56,8 @@ enum Mode { MODE_HOME, MODE_SET_INTERVAL, MODE_SET_PORTION };
 // generated ones can land above the #includes and types, causing errors such
 // as "variable or field 'sweepTo' declared void". Add new functions here too.
 void loadSettings();
+void setupButton(Button &b);
+bool isDown(Button &b);
 BtnEvent readButton(Button &b);
 void resyncButton(Button &b);
 void resyncButtons();
@@ -69,6 +75,17 @@ void drawSetPortion();
 uint16_t changeInterval(uint16_t v, bool up);
 uint16_t changePortion(uint16_t v, bool up);
 void finishSettings();
+void runDemoFeeding();
+void drawDemo();
+
+// ===================== Demo mode =====================
+// true  = the servos run by themselves on a timer, so you can watch them work
+//         without pressing buttons or having a working scale (good for the
+//         simulator and for testing the mechanism).
+// false = normal feeder: buttons, scale and the saved feeding schedule.
+const bool DEMO_MODE = true;
+const unsigned long DEMO_INTERVAL_MS = 10000;  // wait between demo feedings (10 s)
+const uint8_t DEMO_SCOOPS = 3;                 // disk half-turns per demo feeding
 
 // ===================== Pins =====================
 const uint8_t PIN_BTN_SELECT = 2;
@@ -78,9 +95,15 @@ const uint8_t PIN_HX711_DOUT = 5;
 const uint8_t PIN_HX711_SCK  = 6;
 const uint8_t PIN_SERVO_DISK = 9;
 const uint8_t PIN_SERVO_TRAY = 10;
+// 16-pin LCD in 4-bit mode (LCD pins D0-D3 stay unconnected)
+const uint8_t PIN_LCD_RS = 12;
+const uint8_t PIN_LCD_E  = 11;
+const uint8_t PIN_LCD_D4 = 7;
+const uint8_t PIN_LCD_D5 = 8;
+const uint8_t PIN_LCD_D6 = A0;   // analog pins work as normal digital pins
+const uint8_t PIN_LCD_D7 = A1;
 
 // ============ Hardware settings - tune these ============
-const uint8_t LCD_ADDRESS  = 0x27;   // try 0x3F if the screen lights up but shows nothing
 const float   SCALE_FACTOR = 420.0;  // get the real value from the calibrate_scale sketch
 
 const int DISK_POS_A  = 0;     // disk angle with scoop 1 under the hopper
@@ -124,13 +147,24 @@ void loadSettings() {
 }
 
 // ===================== Buttons =====================
-Button btnSelect = {PIN_BTN_SELECT, false, false, 0, 0, 0};
-Button btnUp     = {PIN_BTN_UP,     false, false, 0, 0, 0};
-Button btnDown   = {PIN_BTN_DOWN,   false, false, 0, 0, 0};
+Button btnSelect = {PIN_BTN_SELECT, HIGH, false, false, 0, 0, 0};
+Button btnUp     = {PIN_BTN_UP,     HIGH, false, false, 0, 0, 0};
+Button btnDown   = {PIN_BTN_DOWN,   HIGH, false, false, 0, 0, 0};
 
-// Buttons wire from the pin to GND, so pressed reads LOW.
+// Button modules come in two kinds: OUT goes LOW when pressed, or OUT goes
+// HIGH when pressed. setupButton() reads the pin at power-up (nobody is
+// pressing yet) and remembers that as "not pressed", so either kind works.
+void setupButton(Button &b) {
+  pinMode(b.pin, INPUT);   // the module has its own resistor
+  b.idleLevel = digitalRead(b.pin);
+}
+
+bool isDown(Button &b) {
+  return digitalRead(b.pin) != b.idleLevel;
+}
+
 BtnEvent readButton(Button &b) {
-  bool raw = digitalRead(b.pin) == LOW;
+  bool raw = isDown(b);
   unsigned long now = millis();
   if (raw != b.lastRaw) {
     b.lastRaw = raw;
@@ -156,7 +190,7 @@ BtnEvent readButton(Button &b) {
 // After a long blocking action, accept the current button state as-is so a
 // button still being held does not count as a fresh press.
 void resyncButton(Button &b) {
-  bool raw = digitalRead(b.pin) == LOW;
+  bool raw = isDown(b);
   b.lastRaw = raw;
   b.pressed = raw;
   b.changedAt = b.pressedAt = b.lastRepeat = millis();
@@ -169,7 +203,7 @@ void resyncButtons() {
 }
 
 // ===================== Hardware objects & state =====================
-LiquidCrystal_I2C lcd(LCD_ADDRESS, 16, 2);
+LiquidCrystal lcd(PIN_LCD_RS, PIN_LCD_E, PIN_LCD_D4, PIN_LCD_D5, PIN_LCD_D6, PIN_LCD_D7);
 HX711 scale;
 Servo diskServo;
 Servo trayServo;
@@ -277,7 +311,7 @@ void runFeeding() {
     lcdLine(1, line);
 
     if (emptyStreak >= MAX_EMPTY_SCOOPS) break;
-    if (digitalRead(PIN_BTN_SELECT) == LOW) { cancelled = true; break; }
+    if (isDown(btnSelect)) { cancelled = true; break; }
   }
 
   if (cancelled) {
@@ -302,6 +336,32 @@ void runFeeding() {
   }
   delay(1500);
   resyncButtons();
+}
+
+// Demo feeding: the same servo motions as a real feeding, but a fixed number
+// of scoops instead of weighing, so it runs without buttons or a scale.
+void runDemoFeeding() {
+  char line[17];
+  for (uint8_t i = 1; i <= DEMO_SCOOPS; i++) {
+    snprintf(line, sizeof(line), "Scoop %u of %u", i, DEMO_SCOOPS);
+    lcdShow("DEMO: dispense", line);
+    sweepTo(diskServo, diskAngle, diskAngle == DISK_POS_A ? DISK_POS_B : DISK_POS_A);
+    delay(SETTLE_MS);
+  }
+  lcdShow("DEMO: release", "Lifting tray");
+  sweepTo(trayServo, trayAngle, TRAY_UP);
+  delay(TRAY_UP_MS);
+  sweepTo(trayServo, trayAngle, TRAY_DOWN);
+  lcdShow("DEMO: done", "");
+  delay(1000);
+}
+
+void drawDemo() {
+  char line[17];
+  unsigned long elapsed = millis() - lastFeedAt;
+  unsigned long left = elapsed >= DEMO_INTERVAL_MS ? 0 : (DEMO_INTERVAL_MS - elapsed + 999) / 1000;
+  snprintf(line, sizeof(line), "Next in %lu s", left);
+  lcdShow("DEMO MODE", line);
 }
 
 // ===================== Screens =====================
@@ -367,12 +427,12 @@ void finishSettings() {
 
 // ===================== Setup & loop =====================
 void setup() {
-  pinMode(PIN_BTN_SELECT, INPUT_PULLUP);
-  pinMode(PIN_BTN_UP, INPUT_PULLUP);
-  pinMode(PIN_BTN_DOWN, INPUT_PULLUP);
+  // Do not hold any button while the Arduino powers up or resets.
+  setupButton(btnSelect);
+  setupButton(btnUp);
+  setupButton(btnDown);
 
-  lcd.init();
-  lcd.backlight();
+  lcd.begin(16, 2);
   lcdShow("Pet Feeder", "Starting...");
 
   // Set the angle before attaching so the servos do not jump at power-up.
@@ -385,7 +445,7 @@ void setup() {
   scale.set_scale(SCALE_FACTOR);
   lcdShow("Pet Feeder", "Zeroing scale");
   scaleOk = tareScale();
-  if (!scaleOk) {
+  if (!scaleOk && !DEMO_MODE) {  // demo mode does not need the scale
     lcdShow("Scale error", "Check HX711");
     delay(2000);
   }
@@ -396,6 +456,18 @@ void setup() {
 }
 
 void loop() {
+  if (DEMO_MODE) {
+    if (millis() - lastFeedAt >= DEMO_INTERVAL_MS) {
+      runDemoFeeding();
+      lastFeedAt = millis();
+    }
+    if (millis() - lastLcdAt >= 250) {
+      lastLcdAt = millis();
+      drawDemo();
+    }
+    return;  // skip buttons, scale and the normal schedule
+  }
+
   unsigned long now = millis();
 
   // Live weight for the home screen: non-blocking and lightly smoothed.
