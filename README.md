@@ -2,6 +2,15 @@
 
 Weighs out a portion of dry food on a schedule and then releases it.
 
+## Sketches in this repo
+
+| Folder | What it is |
+|---|---|
+| `pet_feeder/` | Main sketch, with error handling (scale errors, empty hopper, cancel, 20-scoop cap) |
+| `pet_feeder_simple/` | Same feeder with no error handling, fewer functions. Set `LCD_ADDRESS` by hand |
+| `pet_feeder_v1/` | The very first version, kept for reference |
+| `calibrate_scale/` | Finds `SCALE_FACTOR` for the load cell |
+
 ## How it works
 
 The feeder uses two servos:
@@ -12,15 +21,14 @@ The feeder uses two servos:
 
 1. **Dispense.** Servo 1 turns the two-scoop rotary disk half a turn (0° ↔ 180°).
    Each half turn carries one scoop from the hopper down onto the weighing tray.
-2. **Weigh.** After each scoop the sketch waits for the food to settle, then reads the
-   weight sensor in the tray. It only counts food added during *this* feeding, so
-   leftovers on the tray don't throw the portion off. It stops when the next scoop
-   would overshoot by more than it would fill.
+2. **Weigh.** After each scoop the sketch waits 1.5 s, then reads the weight sensor.
+   It only counts food added during *this* feeding, so leftovers don't count.
+   It keeps scooping until the added weight reaches the portion.
 3. **Release.** Servo 2 lifts the tray for 2 s so the food slides out of the machine,
    then lowers it back into weighing position.
 
-If 3 scoops in a row add almost nothing, the hopper is probably empty. The feeder then
-serves whatever made it onto the tray and flashes **! Refill hopper**.
+**MVP: no safety checks.** An empty hopper or a dead scale makes the disk keep
+turning; unplug to stop. There is no cancel button and no scale-error message.
 
 **Tray-lift notes**
 - The load cell and HX711 wires move with the tray, so leave them some slack and
@@ -32,23 +40,14 @@ serves whatever made it onto the tray and flashes **! Refill hopper**.
 
 Put Uno **5V** on the breadboard's red (+) rail and Uno **GND** on the blue (−) rail.
 
-**16x2 LCD (16-pin, parallel, 4-bit mode)** — pin 1 is the end marked VSS.
+**16x2 I2C LCD** (4 pins on the backpack)
 
-| LCD pin | Name | Connect to |
-|---|---|---|
-| 1 | VSS | GND |
-| 2 | VDD | 5V |
-| 3 | V0 (contrast) | middle leg of a 10 kΩ potentiometer (outer legs to 5V and GND), or a 1–2.2 kΩ resistor to GND |
-| 4 | RS | D12 |
-| 5 | RW | GND |
-| 6 | E | D11 |
-| 7–10 | D0–D3 | not connected |
-| 11 | D4 | D7 |
-| 12 | D5 | D8 |
-| 13 | D6 | A0 |
-| 14 | D7 | A1 |
-| 15 | A (backlight +) | 220 Ω resistor → 5V |
-| 16 | K (backlight −) | GND |
+| LCD pin | Uno pin |
+|---|---|
+| GND | GND |
+| VCC | 5V |
+| SDA | A4 |
+| SCL | A5 |
 
 **Everything else**
 
@@ -57,19 +56,16 @@ Put Uno **5V** on the breadboard's red (+) rail and Uno **GND** on the blue (−
 | HX711 | DAT / CLK | D5 / D6 |
 | | VCC / GND | 5V / GND |
 | Load cell → HX711 | red / black / white / green | E+ / E- / A- / A+ (colors vary by maker) |
-| SELECT button module | OUT | D2 |
-| UP button module | OUT | D3 |
-| DOWN button module | OUT | D4 |
-| each button module | VCC / GND | 5V / GND |
+| SELECT button | one leg | D2 (other leg to GND) |
+| UP button | one leg | D3 (other leg to GND) |
+| DOWN button | one leg | D4 (other leg to GND) |
 | Servo 1 (rotary disk) | signal (orange) | D9 |
 | Servo 2 (tray lift) | signal (orange) | D10 |
 | each servo | red / brown | 5V / GND (see servo power below) |
 
-The button modules have their own resistor. Some pull OUT LOW when pressed and some
-pull it HIGH; the sketch reads each button at power-up and treats that level as "not
-pressed", so either kind works. **Don't hold a button while the Arduino starts.**
+Buttons are plain pushbuttons. The sketch uses the Uno's internal pull-ups, so no resistors are needed.
 
-Free pins left for later: D13, A2–A5.
+Free pins left for later: D7, D8, D11–D13, A0–A3.
 
 **Servo power:** don't run two servos off the Uno's 5V pin. Under load they brown it
 out, and the board resets or the scale reads garbage. Use a separate 5–6 V supply
@@ -78,7 +74,7 @@ out, and the board resets or the scale reads garbage. Use a separate 5–6 V sup
 ## Software setup
 
 - arduino-cli: `C:\Program Files\Arduino CLI\arduino-cli.exe`
-- Board core: `arduino:avr` (Uno). Libraries: LiquidCrystal (built in), HX711 (Rob Tillaart), Servo.
+- Board core: `arduino:avr` (Uno). Libraries: LiquidCrystal I2C (Frank de Brabander), HX711 (Rob Tillaart), Servo.
 
 Compile and upload (change `COM3` to your port; `arduino-cli board list` shows it):
 
@@ -97,12 +93,8 @@ arduino-cli upload  --fqbn arduino:avr:uno -p COM3 pet_feeder
      Cheap SG90s often only reach ~170°.
    - `TRAY_DOWN`: the tray-lift servo angle with the tray **down** (weighing position).
    - `TRAY_UP`: the angle with the tray **lifted** far enough for the food to slide out.
-3. **LCD shows nothing, or a row of solid blocks?** That's the contrast (pin V0): turn
-   the potentiometer, or try a different resistor value. Solid blocks with no text
-   usually means RS, E or D4–D7 is mis-wired.
-4. **Demo mode:** `DEMO_MODE = true` at the top of `pet_feeder.ino` makes the servos run
-   by themselves every 10 s (3 disk swings, then a tray lift) with no buttons or scale.
-   Set it to `false` for the real feeder.
+3. **LCD lit but blank?** Change `LCD_ADDRESS` from `0x27` to `0x3F`, or turn the
+   small contrast screw on the back of the I2C board.
 
 ## Controls
 
@@ -111,10 +103,12 @@ arduino-cli upload  --fqbn arduino:avr:uno -p COM3 pet_feeder
 | Home | open settings | feed now | zero scale (tray empty!) |
 | Feed interval | next | +time | −time |
 | Portion size | save | +5 g | −5 g |
-| While feeding | hold to cancel | | |
 
+Feed interval: 1–60 min in 1 min steps, then up to 24 h in 15 min steps (shown like `Every 1h 30m`). Portion: 5–200 g.
 Settings are kept through power loss (EEPROM). Defaults: every 8 h, 50 g.
-Settings save automatically after 15 s without a button press.
+
+Home screen: `Next 07:59:12` / `Tray 12g Set 50g`.
+Settings stay open until you press SELECT twice (interval, then portion).
 
 ## Known limits / ideas
 
@@ -126,6 +120,7 @@ Settings save automatically after 15 s without a button press.
 ## Progress
 
 - [x] Board core + libraries installed, both sketches compile for the Uno
+- [x] pet_feeder.ino rewritten from scratch (2026-11-28) as a stripped-down MVP, plain buttons
 - [ ] Wire up hardware, run `calibrate_scale`, set `SCALE_FACTOR`
 - [ ] Tune servo angles against the printed disk and the tray lift
 - [ ] Full test: short interval (1 min), small portion
