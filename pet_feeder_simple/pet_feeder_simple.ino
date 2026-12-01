@@ -8,11 +8,12 @@
   keeps turning. Unplug the Arduino to stop it.
 
   Hardware
-    16x2 I2C LCD                 SDA A4, SCL A5
+    16x2 LCD (16-pin)            RS D12, E D11, D4 D7, D5 D8, D6 A0, D7 A1, RW GND
     HX711 + load cell (in tray)  DT D5, SCK D6
     Servo 1 rotary disk          D9
     Servo 2 tray lift            D10
-    Buttons SELECT/UP/DOWN       D2/D3/D4, plain buttons to GND
+    Buttons SELECT/UP/DOWN       D2/D3/D4 = OUT of 3-pin button modules (VCC 5V, GND GND)
+                                 Don't hold a button while the Arduino starts.
 
   Controls
     Home      SELECT = settings   UP = feed now   DOWN = zero scale
@@ -20,8 +21,7 @@
     Portion   SELECT = save       UP/DOWN = +/-5 g
 */
 
-#include <Wire.h>
-#include <LiquidCrystal_I2C.h>
+#include <LiquidCrystal.h>
 #include <Servo.h>
 #include <HX711.h>
 #include <EEPROM.h>
@@ -32,8 +32,7 @@ const int PIN_HX_DT = 5, PIN_HX_SCK = 6;
 const int PIN_SERVO_DISK = 9, PIN_SERVO_TRAY = 10;
 
 // ---------- Tune these ----------
-const int LCD_ADDRESS = 0x27;      // blank screen? try 0x20 (Tinkercad) or 0x3F
-const float SCALE_FACTOR = 420.0;  // from the calibrate_scale sketch
+const float SCALE_FACTOR = 420.0;  // from the calibrate_scale sketch // what if it is 10kg load cell?
 const int DISK_A = 0;              // scoop 1 under hopper
 const int DISK_B = 180;            // scoop 2 under hopper
 const int TRAY_DOWN = 0;           // weighing position
@@ -50,7 +49,7 @@ void drawHome();
 void runSettings();
 
 // ---------- Globals ----------
-LiquidCrystal_I2C lcd(LCD_ADDRESS, 16, 2);
+LiquidCrystal lcd(12, 11, 7, 8, A0, A1);  // RS, E, D4, D5, D6, D7
 HX711 scale;
 Servo diskServo, trayServo;
 
@@ -59,17 +58,22 @@ int intervalMin = 8 * 60;   // saved at EEPROM address 0
 int portionG = 50;          // saved at EEPROM address 2
 unsigned long lastFeedAt = 0;
 
+// Pin level of each button when it is NOT pressed, read once at power-up.
+// Some button modules pull OUT LOW when pressed, others pull it HIGH, so the
+// code learns which kind it has instead of assuming one. Index = pin number.
+int idleLevel[5];
+
 // True once per press. Waits for release so one press = one action.
 bool buttonPressed(int pin) {
-  if (digitalRead(pin) == HIGH) return false;
+  if (digitalRead(pin) == idleLevel[pin]) return false; // same as idle = not pressed
   delay(20);
-  while (digitalRead(pin) == LOW) {}
+  while (digitalRead(pin) != idleLevel[pin]) {}         // wait until the button is released
   delay(20);
-  return true;
+  return true;                                          // one full press-and-release happened
 }
 
 // Writes two 16-character lines to the LCD.
-void lcdShow(const char *l1, const char *l2) {
+void lcdShow(const char *l1, const char *l2) { // explain this function line by line what each function does
   char buf[17];
   snprintf(buf, sizeof(buf), "%-16s", l1);
   lcd.setCursor(0, 0);
@@ -85,13 +89,14 @@ void feed() {
   float start = scale.get_units(5);  // leftover food doesn't count
   float added = 0;
 
-  while (added < portionG) {
+  // scoop until the the load cell reads portionG more grams than it did at the start
+  while (added < portionG) { 
     diskAngle = (diskAngle == DISK_A) ? DISK_B : DISK_A;
     diskServo.write(diskAngle);
     delay(SCOOP_WAIT_MS);
     added = scale.get_units(5) - start;
 
-    snprintf(line, sizeof(line), "%d / %d g", (int)added, portionG);
+    snprintf(line, sizeof(line), "%d / %d g", (int)added, portionG); 
     lcdShow("Feeding", line);
   }
 
@@ -100,7 +105,7 @@ void feed() {
   delay(TRAY_UP_MS);
   trayServo.write(TRAY_DOWN);
 
-  lastFeedAt = millis();
+  lastFeedAt = millis(); 
 }
 
 // Line 1: countdown to next feed. Line 2: tray weight and portion.
@@ -146,14 +151,18 @@ void runSettings() {
 }
 
 void setup() {
-  pinMode(PIN_BTN_SELECT, INPUT_PULLUP);
-  pinMode(PIN_BTN_UP, INPUT_PULLUP);
-  pinMode(PIN_BTN_DOWN, INPUT_PULLUP);
+  // Button modules have their own resistor, so plain INPUT (no pull-up).
+  pinMode(PIN_BTN_SELECT, INPUT);
+  pinMode(PIN_BTN_UP, INPUT);
+  pinMode(PIN_BTN_DOWN, INPUT);
+  delay(50);  // let the modules' outputs settle after power-up
+  idleLevel[PIN_BTN_SELECT] = digitalRead(PIN_BTN_SELECT);
+  idleLevel[PIN_BTN_UP]     = digitalRead(PIN_BTN_UP);
+  idleLevel[PIN_BTN_DOWN]   = digitalRead(PIN_BTN_DOWN);
 
-  lcd.init();
-  lcd.backlight();
+  lcd.begin(16, 2);  // start the 16-column, 2-row LCD (backlight is always on via pins A/K)
 
-  diskServo.attach(PIN_SERVO_DISK);
+  diskServo.attach(PIN_SERVO_DISK); 
   diskServo.write(DISK_A);
   trayServo.attach(PIN_SERVO_TRAY);
   trayServo.write(TRAY_DOWN);
@@ -162,7 +171,7 @@ void setup() {
   int savedInterval, savedPortion;
   EEPROM.get(0, savedInterval);
   EEPROM.get(2, savedPortion);
-  if (savedInterval > 0) intervalMin = savedInterval;
+  if (savedInterval > 0) intervalMin = savedInterval; // what is this for?
   if (savedPortion > 0) portionG = savedPortion;
 
   lcdShow("Pet Feeder", "Zeroing scale");
@@ -174,14 +183,14 @@ void setup() {
 }
 
 void loop() {
-  if (buttonPressed(PIN_BTN_SELECT)) runSettings();
+  if (buttonPressed(PIN_BTN_SELECT)) runSettings(); // so it is working when it is false?
   if (buttonPressed(PIN_BTN_UP)) feed();
   if (buttonPressed(PIN_BTN_DOWN)) {
     lcdShow("Zeroing scale", "");
     scale.tare(20);
   }
 
-  if (millis() - lastFeedAt >= intervalMin * 60000UL) feed();
+  if (millis() - lastFeedAt >= intervalMin * 60000UL) feed(); // explain this line
 
   drawHome();
 }
